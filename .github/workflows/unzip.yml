@@ -1,0 +1,60 @@
+name: Unzip
+
+# Upload a project .zip to the repository root; it is extracted, committed, removed, and the APK build is started.
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - "*.zip"
+
+permissions:
+  contents: write
+  actions: write
+
+concurrency:
+  group: unzip
+
+jobs:
+  unzip:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Extract zip files
+        id: extract
+        run: |
+          shopt -s nullglob dotglob
+          zips=(*.zip)
+          if [ ${#zips[@]} -eq 0 ]; then
+            echo "No zip in the repository root"
+            exit 0
+          fi
+          for z in "${zips[@]}"; do
+            tmp=$(mktemp -d)
+            unzip -q "$z" -d "$tmp"
+            # if everything sits inside one folder (like Project-main/), use its contents
+            items=("$tmp"/*)
+            src="$tmp"
+            if [ ${#items[@]} -eq 1 ] && [ -d "${items[0]}" ]; then src="${items[0]}"; fi
+            # GitHub does not let this workflow change files under .github, so those are skipped
+            rm -rf "$src/.git" "$src/.github"
+            rm -f -- "$z"
+            cp -a "$src"/. ./
+            rm -rf "$tmp"
+          done
+          echo "done=true" >> "$GITHUB_OUTPUT"
+
+      - name: Commit and push
+        if: steps.extract.outputs.done == 'true'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git diff --cached --quiet || git commit -m "Unzip project"
+          git push
+
+      - name: Start the APK build
+        if: steps.extract.outputs.done == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run build-apk.yml --ref "${{ github.ref_name }}"
